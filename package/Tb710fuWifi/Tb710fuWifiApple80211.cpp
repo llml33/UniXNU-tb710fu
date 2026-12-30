@@ -1242,19 +1242,23 @@ extern "C" unsigned sheng_wifi_rx_rows(char rows[][120], unsigned max) {
   return n;
 }
 
-// Called once the module has a station interface and a hardware address.
-extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
-  if (gIf) return;
+// Called from the Wi-Fi worker. Never block firmware progress waiting for IOKit.
+extern "C" bool sheng_wifi_net_start(const uint8_t mac[6]) {
+  static bool attached;
+  if (attached) return true;
 #if SHENG_WIFI_ETHERNET
-  if (gGrp) return;   // the ifnet comes later there
+  ifnet_t named = sheng_ethernet_ifnet();
+  if (!named) return false;
 #endif
+  if (!gGrp) gGrp = lck_grp_alloc_init("wifi-net", LCK_GRP_ATTR_NULL);
+  if (!gGrp) return false;
+  if (!gLock) gLock = lck_mtx_alloc_init(gGrp, LCK_ATTR_NULL);
+  if (!gLock) return false;
+  if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
   memcpy(gMac, mac, 6);
-  gGrp = lck_grp_alloc_init("wifi-net", LCK_GRP_ATTR_NULL); gLock = lck_mtx_alloc_init(gGrp, LCK_ATTR_NULL);
-  gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
   { uint32_t diagnostics = 0; PE_parse_boot_argn("log-wifi", &diagnostics, sizeof diagnostics); gRxProfile = diagnostics != 0; }
 #if SHENG_WIFI_ETHERNET
   (void)if_event_stub;
-  // ShengEthernet starts with the late probes, long before the module's firmware is up; it is waited for a little all the same.
   // Its interface hands the wireless framework's Apple80211 requests to the same handler as the module's own interface elsewhere.
   int (*const request)(unsigned long, void *) = [](unsigned long cmd, void *data) -> int { return if_ioctl(nullptr, cmd, data); };
   // The same request from the interface's user client: the 40-byte request and its data in a kernel buffer of `capacity` bytes.
@@ -1268,14 +1272,10 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
     static_cast<apple80211req *>(req)->req_val = rq.req_val; static_cast<apple80211req *>(req)->req_len = rq.req_len;
     return e;
   };
-  bool attached = false;
-  for (unsigned waited = 0; !(attached = sheng_ethernet_wifi_attach(ethernet_output, request, kernelRequest)) && waited < 30000; waited += 20) IOSleep(20);
-  if (!attached) { log(3, "wifi-net: no Ethernet controller (ethernet=1) to carry the module's frames"); return; }
-  gIf = sheng_ethernet_ifnet();
-  if (gIf) {
-    ifnet_set_flags(gIf, IFF_UP, IFF_UP);
-    post_if_attached();
-  }
+  gIf = named;
+  if (!sheng_ethernet_wifi_attach(ethernet_output, request, kernelRequest)) { gIf = nullptr; return false; }
+  ifnet_set_flags(gIf, IFF_UP, IFF_UP);
+  post_if_attached();
   nw_wifi_set_events(&gEvents);
   { uint32_t aj = 0; PE_parse_boot_argn("wifi-aj", &aj, sizeof aj);
     thread_t t = nullptr; if (aj && kernel_thread_start(autoJoin, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
@@ -1290,11 +1290,11 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
   // Without NX_NOAUTO the stack puts a compatibility nexus in front of a Wi-Fi "en" interface, and its input no longer goes through the
   // interface's own input thread.
   ifnet_t ifp = nullptr; errno_t e = ifnet_allocate_extended(&p, &ifp);
-  if (e || !ifp) { log(3, "wifi-net: ifnet allocation failed: %d", e); return; }
+  if (e || !ifp) { log(3, "wifi-net: ifnet allocation failed: %d", e); return false; }
   ifnet_set_mtu(ifp, 1500); ifnet_set_flags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff); ifnet_set_baudrate(ifp, 54000000ULL);
   ifnet_set_hdrlen(ifp, 14); ifnet_set_addrlen(ifp, 6); ifnet_set_eflags(ifp, IFEF_ENQUEUE_MULTI, IFEF_ENQUEUE_MULTI);
   e = ifnet_attach(ifp, nullptr);
-  if (e) { log(3, "wifi-net: ifnet attach failed: %d", e); ifnet_release(ifp); return; }
+  if (e) { log(3, "wifi-net: ifnet attach failed: %d", e); ifnet_release(ifp); return false; }
   ifnet_set_lladdr(ifp, mac, 6);
   // A driver of its own interface attaches the packet filter itself: the DHCP client sends through it while the interface has no address.
   e = bpf_attach(ifp, DLT_EN10MB, 14, nullptr, nullptr); if (e) log(3, "wifi-net: packet filter attach failed: %d", e);
@@ -1308,6 +1308,8 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
   log(6, "wifi-net: en0 is up, hardware address %02x:%02x:%02x:%02x:%02x:%02x, capabilities 0x%x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
       ifnet_capabilities_enabled(ifp));
 #endif
+  attached = true;
+  return true;
 }
 
 

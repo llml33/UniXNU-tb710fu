@@ -7,6 +7,7 @@
 #define TB710FU_INPUT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -75,6 +76,11 @@ void tb710fu_no_sleep_set(int enabled);
 int tb710fu_pen_get(void);
 uint32_t tb710fu_pen_activity(void);
 uint32_t tb710fu_pen_dock_state(void);
+/* Cached telemetry only. No extra hardware polling or coordinates. */
+int tb710fu_pen_hall_status(uint64_t now_ms, int *age_ms);
+size_t tb710fu_torch_status(char *dst, size_t capacity);
+size_t tb710fu_pen_status(char *dst, size_t capacity);
+size_t tb710fu_touch_status(char *dst, size_t capacity);
 void tb710fu_pen_set(int enabled);
 int tb710fu_pen_pairing_get(void);
 void tb710fu_pen_pairing_set(int searching);

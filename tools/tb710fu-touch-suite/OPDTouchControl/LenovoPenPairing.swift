@@ -5,8 +5,10 @@ import Combine
 import CoreBluetooth
 import SwiftUI
 
+@MainActor
 private final class LenovoPenConnection: NSObject, ObservableObject,
-                                          CBCentralManagerDelegate, CBPeripheralDelegate {
+                                         @preconcurrency CBCentralManagerDelegate,
+                                         @preconcurrency CBPeripheralDelegate {
     struct Candidate: Identifiable {
         let peripheral: CBPeripheral
         let name: String
@@ -16,7 +18,11 @@ private final class LenovoPenConnection: NSObject, ObservableObject,
 
     @Published private(set) var candidates: [Candidate] = []
     @Published private(set) var message = "把笔吸在充电位置，开启蓝牙后查找。"
-    @Published private(set) var active = false
+    @Published private(set) var active = false {
+        didSet {
+            if oldValue != active { TBPenBattery.shared.setPairingActive(active) }
+        }
+    }
     @Published private(set) var needsBluetoothAccess = false
     private var manager: CBCentralManager?
     private var target: CBPeripheral?

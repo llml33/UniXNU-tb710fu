@@ -15,7 +15,9 @@ class BatteryPublication(unittest.TestCase):
     def test_battery_data_snapshot(self):
         source = (POWER / "Tb710fuBattery.cpp").read_text(encoding="utf-8")
         codec = (POWER / "Tb710fuBattmgr.c").read_text(encoding="utf-8")
-        snapshot = codec[codec.index("void tb710fu_battmgr_snapshot("):]
+        validity = codec.split("static int valid_capacity(", 1)[1].split("}", 1)[0]
+        snapshot = "static int valid_capacity(" + validity + "}\n"
+        snapshot += codec[codec.index("void tb710fu_battmgr_snapshot("):]
         publish = source.split("void publish() {", 1)[1].split("void counters()", 1)[0]
         helpers = source[source.index("    AppleSmartBatteryPack *pack ="):]
         helpers, reset = helpers.split("void resetBatteryLink() {", 1)
@@ -23,8 +25,7 @@ class BatteryPublication(unittest.TestCase):
         # Exercise the capacity setters together, before adapter handling and updateStatus.
         start = publish.index("if (s.temperature_valid)")
         end = publish.index("OSDictionary *adapter", start)
-        self.assertIn("setMaxCapacity(100);", publish[:start])
-        self.assertIn("setCurrentCapacity((unsigned)s.percent);", publish[:start])
+        capacity = publish[publish.index("if (s.charge_known) {"):publish.index("if (s.charge_known ||")]
         self.assertLess(end, publish.index("updateStatus();"))
         replay = r"""
 #include "Tb710fuBattmgr.h"
@@ -89,11 +90,16 @@ struct AppleSmartBatteryBank : Service {};
 struct Power {
     Tb710fuBattmgr bm{};
     Values data, staged, top;
+    unsigned percent = 101, maximum = 0, capacityUpdates = 0;
+    int native_battery_stats[2] = {};
+    void setCurrentCapacity(unsigned value) { percent = value; ++capacityUpdates; }
+    void setMaxCapacity(unsigned value) { maximum = value; }
     bool hasData = false;
     Power *properties = this;
     void removeObject(const std::string &k) { if (k == "BatteryData") { staged.clear(); hasData = false; } }
     void removeProperty(const std::string &k) { if (k == "BatteryData") data.clear(); }
     void number(const char *k, int v) { top[k] = v; }
+    void optionalReading(const char *k, int v) { if (v < 0) top.erase(k); else top[k] = v; }
     void setPSProperty(const OSSymbol *k, OSString *s) {
         assert(std::string(k->name) == "Serial" && s->value == "TB710FU-BAT0");
     }
@@ -105,6 +111,7 @@ struct Power {
     void publish() {
         Tb710fuBatterySnapshot s{};
         tb710fu_battmgr_snapshot(&bm, &s);
+        @CAPACITY@
         @PUBLISH@
         if (hasData) data = staged;
     }
@@ -128,6 +135,12 @@ int main() {
     CHECK(p.pack->ids.at("BankCount") == 1 && !p.pack->ids.at("ID") && !p.bank->ids.at("ID"));
     CHECK(p.pack->data == expected && p.bank->data == expected);
     CHECK(p.top.at("AppleRawMaxCapacity") == 8860);
+    CHECK(p.percent == 73 && p.maximum == 100);
+    const unsigned before = p.capacityUpdates;
+    p.bm.valid &= ~(1u << BmCapacity);
+    p.publish();
+    CHECK(p.capacityUpdates == before && p.percent == 73 && !p.data.count("StateOfCharge"));
+    read(BmCapacity, 7320);
     OSNumber::failOnce = true;
     p.publish();
     CHECK(p.data.size() == 8 && !p.data.count("DesignCapacity"));
@@ -138,7 +151,13 @@ int main() {
     expected["NominalChargeCapacity"] = expected["AppleRawMaxCapacity"] = 8130;
     expected["RemainingCapacity"] = expected["AppleRawCurrentCapacity"] = 0;
     expected["StateOfCharge"] = expected["CycleCount"] = 0;
+    CHECK(!p.percent && p.capacityUpdates == before + 2);
     CHECK(p.data == expected);
+    read(BmCurrent, INT32_MIN); read(BmCharge, INT32_MAX);
+    read(BmCapacity, 10001); read(BmCycles, INT32_MAX);
+    p.publish();
+    CHECK(!p.data.count("AverageCurrent") && !p.data.count("RemainingCapacity"));
+    CHECK(!p.data.count("StateOfCharge") && !p.data.count("CycleCount"));
     read(BmCurrent, 340000); read(BmTemperature, 2789);
     p.publish();
     CHECK(p.data.at("AverageCurrent") == -340 && p.data.at("InstantAmperage") == -340);
@@ -179,6 +198,7 @@ int main() {
     p.pack->release(); p.bank->release(); p.packLabel->release();
 }
 """.replace("@SNAPSHOT@", snapshot).replace("@HELPERS@", helpers)
+        replay = replay.replace("@CAPACITY@", capacity)
         replay = replay.replace("@PUBLISH@", publish[start:end]).replace("@RESET@", reset)
         with tempfile.TemporaryDirectory() as tmp:
             cpp = Path(tmp) / "battery.cpp"

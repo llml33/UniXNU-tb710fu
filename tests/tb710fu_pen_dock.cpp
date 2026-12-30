@@ -82,6 +82,18 @@ static void latched(Dock &p, Mock &m) {
 }
 
 int main() {
+    Dock observed{};
+    int age;
+    for (int mask = -1; mask <= 3; ++mask) {
+        observed.hall = mask;
+        auto sample = observed.hallSample(1000);
+        assert(Dock::hallStatus(sample, 1000, &age) == mask);
+        assert(age == (mask < 0 ? -1 : 0));
+        assert(Dock::hallStatus(sample, 1500, &age) == mask);
+        assert(age == (mask < 0 ? -1 : 500));
+        assert(Dock::hallStatus(sample, 1501, &age) == -1 && age == -1);
+        assert(Dock::hallStatus(sample, 999, &age) == -1 && age == -1);
+    }
     int cases = 0;
     {
         // R3: two reads from one single-magnet attachment after a location alert.

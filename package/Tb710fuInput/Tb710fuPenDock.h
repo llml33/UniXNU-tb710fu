@@ -13,6 +13,20 @@ struct Tb710fuPenDock {
     const char *reason;
     bool identitySeen, docked;
 
+    // Publish both Hall bits and their sampling time in one word. A raw
+    // mask is independent of the latched position and charger state.
+    uint64_t hallSample(uint64_t ms) const {
+        return hall < 0 || !ms ? 0 : (ms << 2) | unsigned(hall);
+    }
+    static int hallStatus(uint64_t sample, uint64_t now, int *ageMs) {
+        const uint64_t stamp = sample >> 2;
+        if (!ageMs) return -1;
+        *ageMs = -1;
+        if (!stamp || stamp > now || now - stamp > 500u) return -1;
+        *ageMs = int(now - stamp);
+        return int(sample & 3u);
+    }
+
     // Expose only the confirmed position and the presence of an identity
     // packet in this docking session. Never request its address bytes.
     unsigned activity() const

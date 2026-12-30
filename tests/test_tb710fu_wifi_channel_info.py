@@ -87,7 +87,7 @@ struct IOExternalMethodArguments {
     uint32_t structureInputSize, structureOutputSize, structureOutputDescriptorSize;
 };
 """,
-            part(board, "int (*const kernelRequest)", "  bool attached = false;"),
+            part(board, "int (*const kernelRequest)", "  gIf = named;"),
             "auto gWifiKernelRequest = kernelRequest;",
             part(net, "enum { kInputSize", "public:"),
             part(net, "IOReturn request(IOExternalMethodArguments", "    IOReturn externalMethod("),
